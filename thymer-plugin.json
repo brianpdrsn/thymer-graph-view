@@ -1,0 +1,15 @@
+{
+  "id": "brianpdrsn.graph-view",
+  "name": "Graph View",
+  "author": "brianpdrsn",
+  "version": "1.0.0",
+  "type": "global",
+  "description": "An Obsidian-style interactive graph of all your pages and the links between them, with a local graph that follows the page you have open.",
+  "homepage": "https://github.com/brianpdrsn/thymer-graph-view",
+  "screenshot": "docs/global.png",
+  "files": {
+    "config": "plugin.json",
+    "js": "plugin.js",
+    "css": "plugin.css"
+  }
+}

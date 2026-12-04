@@ -1,0 +1,110 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css">
+<link rel="stylesheet" href="../plugin.css">
+<style>
+:root { --panel-bg-color:#1e1f22; --text-color:#d4d4d4; --text-muted:#8b8b8b; --border-color:#34363a; --cmdpal-bg-color:#26282b; --bg-hover:rgba(255,255,255,.07); --color-primary-500:#fb923c; color-scheme: dark; }
+:root.light { --panel-bg-color:#ffffff; --text-color:#252525; --text-muted:#888; --border-color:#e5e5e5; --cmdpal-bg-color:#fafafa; --bg-hover:rgba(0,0,0,.05); --color-primary-500:#ea580c; color-scheme: light; }
+html, body { margin:0; height:100%; font-family: "IBM Plex Mono", ui-monospace, monospace; background:#111; }
+#content { display:none; }
+#graph { position:absolute; inset:0; }
+#err { position:fixed; left:0; bottom:0; right:0; background:#b00; color:#fff; font:12px monospace; white-space:pre-wrap; z-index:99; }
+</style></head>
+<body>
+<div id="content"></div><div id="graph"></div><pre id="err"></pre>
+<script>
+window.onerror = (m, s, l, c, e) => { document.getElementById('err').textContent += 'ERROR: ' + m + ' @' + l + ':' + c + '\n' + (e && e.stack || '') + '\n'; };
+window.addEventListener('unhandledrejection', e => { document.getElementById('err').textContent += 'REJECTION: ' + (e.reason && e.reason.stack || e.reason) + '\n'; });
+const P = new URLSearchParams(location.search);
+if (P.get('light')) document.documentElement.classList.add('light');
+try { localStorage.clear(); } catch (e) {}
+window.GV_CENTER = P.get('center') || null;
+</script>
+<script>document.write('<script src="' + (P.get('data') === 'private' ? 'private/data.js' : 'data.js') + '"><\/script>');</script>
+<script src="mock.js"></script>
+<script src="../plugin.js"></script>
+<script>
+(async () => {
+	const settings = JSON.parse(P.get('s') || '{}');
+	localStorage.setItem('thymer-graph-view:settings:v1', JSON.stringify(settings));
+	const plugin = new Plugin();
+	plugin.onLoad();
+	await plugin.openGraph(P.get('mode') || 'global');
+	const view = Array.from(plugin.views)[0];
+	await plugin.graph.ensureLoaded();
+	if (plugin.settings.showTags) await plugin.graph.ensureTags();
+	await new Promise(r => setTimeout(r, 0));
+	view.rebuild(true);
+	for (let i = 0; i < 400 && view.sim.running(); i++) view.sim.tick();
+	view.fitPending = false;
+	view.view = { k: 1, x: 0, y: 0 };
+	// synchronous fit
+	const ns = view.visible; let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;
+	for (const n of ns) { x0=Math.min(x0,n.x); x1=Math.max(x1,n.x); y0=Math.min(y0,n.y); y1=Math.max(y1,n.y); }
+	const k = Math.min(1.6, (view.w-120)/Math.max(x1-x0,40),(view.h-120)/Math.max(y1-y0,40));
+	view.view = { k, x: view.w/2-((x0+x1)/2)*k, y: view.h/2-((y0+y1)/2)*k };
+	if (P.get('zoom')) { const f = parseFloat(P.get('zoom')); view.zoomAt(view.w/2, view.h/2, f); }
+	if (P.get('hover')) {
+		const top = view.visible.slice().sort((a,b)=>b.node.degree-a.node.degree)[parseInt(P.get('hover'))||0];
+		view.hover = top;
+		const sx = top.x*view.view.k+view.view.x, sy = top.y*view.view.k+view.view.y;
+		view.updateTip(top, {x:sx, y:sy});
+	}
+	if (P.get('interact')) {
+		const R = [];
+		const c = view.canvas;
+		const k0 = view.view.k;
+		c.dispatchEvent(new WheelEvent('wheel', { deltaY: -300, clientX: 700, clientY: 450, bubbles: true, cancelable: true }));
+		R.push('zoom ' + (view.view.k > k0 ? 'OK' : 'FAIL'));
+		const top = view.visible.slice().sort((a,b)=>b.node.degree-a.node.degree)[0];
+		const sx = top.x*view.view.k+view.view.x, sy = top.y*view.view.k+view.view.y;
+		const pe = (type, x, y) => c.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX: x, clientY: y, button: 0, buttons: type==='pointerup'?0:1, bubbles: true }));
+		pe('pointermove', sx, sy); R.push('hover ' + (view.hover === top ? 'OK' : 'FAIL'));
+		pe('pointerdown', sx, sy); pe('pointerup', sx, sy);
+		await new Promise(r => setTimeout(r, 0));
+		R.push('open ' + (GV_MOCK.opened[0] === top.id ? 'OK' : 'FAIL:' + GV_MOCK.opened));
+		pe('pointerdown', sx, sy); pe('pointermove', sx + 80, sy + 60); pe('pointerup', sx + 80, sy + 60);
+		R.push('drag ' + (GV_MOCK.opened.length === 1 && view.sim.alpha > 0.05 ? 'OK' : 'FAIL'));
+		const vx = view.view.x; pe('pointerdown', 30, 880); pe('pointermove', 130, 880); pe('pointerup', 130, 880);
+		R.push('pan ' + (Math.abs(view.view.x - vx - 100) < 1 ? 'OK' : 'FAIL ' + (view.view.x - vx)));
+		view.setSetting('search', 'feynman', 'filter'); R.push('search ' + view.stats.textContent);
+		view.setSetting('search', '', 'filter');
+		view.setSetting('showOrphans', false, 'filter'); R.push('no-orphans ' + view.stats.textContent);
+		view.setSetting('showOrphans', true, 'filter');
+		plugin.settings.hidden[view.groupList()[0].guid] = true; plugin.broadcast('filter'); R.push('hide-group ' + view.stats.textContent);
+		delete plugin.settings.hidden[view.groupList()[0].guid]; plugin.broadcast('filter');
+		view.setSetting('mode', 'local', 'filter'); R.push('local ' + view.stats.textContent + ' center=' + (view.centerId||'none'));
+		view.setSetting('mode', 'global', 'filter');
+		view.setSetting('showTags', true, 'tags'); await plugin.graph.ensureTags(); plugin.graph.notify(); R.push('tags ' + view.stats.textContent);
+		view.setSetting('repelForce', 4, 'force'); R.push('force ' + (view.sim.params.repel === 4 ? 'OK' : 'FAIL'));
+		view.setSetting('showTags', false, 'tags'); view.setSetting('repelForce', 10, 'force');
+		view.setSetting('showProperty', false, 'filter'); R.push('no-field-links ' + view.stats.textContent);
+		view.setSetting('showProperty', true, 'filter');
+		view.setSetting('showInline', false, 'filter'); R.push('no-text-links ' + view.stats.textContent);
+		view.setSetting('showInline', true, 'filter');
+		view.setSetting('search', 'collection:books', 'filter'); R.push('search collection:books ' + view.stats.textContent);
+		view.setSetting('search', 'tag:#quote', 'filter'); await plugin.graph.ensureTags(); view.rebuild(false); R.push('search tag:#quote ' + view.stats.textContent);
+		view.setSetting('search', 'feynman -technique', 'filter'); R.push('search feynman -technique ' + view.stats.textContent);
+		view.setSetting('search', '', 'filter');
+		plugin.settings.groups = [{ id: 'a', query: 'collection:people', color: '#ff0000' }, { id: 'b', query: 'feynman', color: '#00ff00' }];
+		plugin.broadcast('groups'); 
+		const red = view.visible.filter(n => n.groupColor === '#ff0000').length, green = view.visible.filter(n => n.groupColor === '#00ff00').length;
+		R.push('groups red=' + red + ' green=' + green + ' (Richard Feynman person should be red: ' + (view.visible.find(n => n.node.label === 'Richard Feynman' && n.node.coll === view.visible.find(x=>x.groupColor==='#ff0000').node.coll) || {}).groupColor + ')');
+		plugin.settings.groups = [];
+		plugin.broadcast('groups');
+		const W = (GV_TEST_DATA.records.find(r => r.name === 'Richard Feynman') || GV_TEST_DATA.records[0]).guid; plugin.currentRecordGuid = W;
+		view.setSetting('mode', 'local', 'filter'); R.push('local feynman ' + view.stats.textContent);
+		view.setSetting('localIncoming', false, 'filter'); R.push('local no-incoming ' + view.stats.textContent);
+		view.setSetting('localIncoming', true, 'filter'); view.setSetting('localOutgoing', false, 'filter'); R.push('local no-outgoing ' + view.stats.textContent);
+		view.setSetting('localOutgoing', true, 'filter'); view.setSetting('localDepth', 2, 'filter'); R.push('local depth2 ' + view.stats.textContent);
+		view.setSetting('localNeighbours', false, 'filter'); R.push('local depth2 no-neighbours ' + view.stats.textContent);
+		view.setSetting('localNeighbours', true, 'filter'); view.setSetting('localDepth', 1, 'filter');
+		view.setSetting('mode', 'global', 'filter');
+		document.getElementById('err').textContent += R.join('\n') + '\n';
+	}
+	view.draw();
+	document.title = 'k=' + view.view.k.toFixed(2) + ' OK ' + view.visible.length + ' nodes ' + view.visibleLinks.length + ' links | ' + view.stats.textContent + ' | msg=' + (view.msg.hidden ? '' : view.msg.textContent);
+	window.GV_VIEW = view;
+})().catch(e => { document.getElementById('err').textContent += 'FAIL: ' + (e.stack || e) + '\n'; });
+</script>
+</body></html>

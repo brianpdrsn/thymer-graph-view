@@ -1,0 +1,4 @@
+# Real workspace exports and screenshots used for local testing. Never commit these.
+test/private/
+*.log
+.DS_Store

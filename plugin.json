@@ -1,0 +1,22 @@
+{
+  "custom": {},
+  "description": "Interactive graph of all your pages and the links between them, with a local graph that follows the page you have open.",
+  "fields": [],
+  "home": false,
+  "icon": "ti-affiliate",
+  "item_name": "Note",
+  "managed": {
+    "fields": false,
+    "sidebar": false,
+    "views": false
+  },
+  "name": "Graph View",
+  "off": false,
+  "page_field_ids": [],
+  "show_cmdpal_items": true,
+  "show_sidebar_items": true,
+  "sidebar_record_sort_dir": "desc",
+  "sidebar_record_sort_field_id": "updated_at",
+  "ver": 1,
+  "views": []
+}
