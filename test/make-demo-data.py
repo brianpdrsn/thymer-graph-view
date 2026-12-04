@@ -99,49 +99,45 @@ for n in NOTES:
     rec("Notes", n)
 
 NOTE_LINKS = {
-    "Feynman technique": ["Richard Feynman", "Learning in public", "Curiosity", "Surely You're Joking, Mr. Feynman!"],
+    "Feynman technique": ["Richard Feynman", "Learning in public"],
     "Zettelkasten": ["How to Take Smart Notes", "Note-taking workflow", "Spaced repetition"],
-    "Spaced repetition": ["Note-taking workflow", "Feynman technique"],
+    "Spaced repetition": ["Note-taking workflow"],
     "Deep work": ["Deep Work", "Cal Newport", "Pomodoro", "Weekly review"],
     "Habit stacking": ["Atomic Habits", "James Clear", "Weekly review"],
-    "First principles": ["Richard Feynman", "Mental models", "Scientific method"],
-    "Information theory": ["Claude Shannon", "Entropy", "A Mind at Play", "The Information", "Cryptography"],
-    "Entropy": ["Information theory", "Atomic theory"],
+    "First principles": ["Mental models"],
+    "Information theory": ["Claude Shannon", "A Mind at Play", "The Information", "Cryptography"],
+    "Entropy": ["Information theory", "Video: What is entropy?"],
     "Analytical Engine": ["Charles Babbage", "Ada Lovelace", "The Innovators", "Turing machine"],
     "Turing machine": ["Alan Turing", "Incompleteness theorems", "Alan Turing: The Enigma"],
     "Radioactivity": ["Marie Curie", "Atomic theory", "The Making of the Atomic Bomb"],
     "Quantum electrodynamics": ["Richard Feynman", "The Feynman Lectures on Physics", "Atomic theory"],
     "Cognitive biases": ["Thinking, Fast and Slow", "System 1 and System 2", "Mental models"],
     "System 1 and System 2": ["Daniel Kahneman", "Thinking, Fast and Slow"],
-    "Note-taking workflow": ["Zettelkasten", "Weekly review", "Reading list"],
-    "Reading list": ["Cosmos", "Gödel, Escher, Bach", "Range", "The Information", "Pale Blue Dot",
-                     "The Art of Doing Science and Engineering", "Alan Turing: The Enigma"],
+    "Note-taking workflow": ["Zettelkasten", "Reading list"],
+    "Reading list": ["How to Take Smart Notes", "Range"],
     "Learning in public": ["Feynman technique"],
-    "Scientific method": ["Carl Sagan", "Cosmos", "Curiosity"],
-    "Mental models": ["First principles", "Cognitive biases"],
+    "Scientific method": ["Carl Sagan", "Cosmos", "Curiosity", "Pale Blue Dot"],
+    "Mental models": ["Cognitive biases"],
     "Atomic theory": ["Electricity basics", "Radioactivity"],
     "Electricity basics": ["The Feynman Lectures on Physics"],
     "Cryptography": ["Enigma machine", "Alan Turing"],
     "Enigma machine": ["Bletchley Park", "Alan Turing"],
     "Bletchley Park": ["Alan Turing", "Documentary: Codebreakers of Bletchley Park"],
-    "Curiosity": ["Fun to Imagine (Feynman, BBC 1983)", "Carl Sagan"],
+    "Curiosity": ["Carl Sagan"],
     "Ada Lovelace's notes on the Engine": ["Ada Lovelace", "Analytical Engine", "Lecture: The Analytical Engine"],
     "Incompleteness theorems": ["Kurt Gödel", "Gödel, Escher, Bach", "Strange loops"],
     "Strange loops": ["Douglas Hofstadter", "Gödel, Escher, Bach"],
-    "Generalists vs specialists": ["Range", "David Epstein", "Talk: Range in a specialized world",
-                                   "You and Your Research (Hamming talk)"],
-    "Questions to explore": ["Entropy", "Strange loops", "Quantum electrodynamics"],
+    "Generalists vs specialists": ["Range", "David Epstein", "Talk: Range in a specialized world", "Mental models"],
+    "Questions to explore": ["Strange loops", "Incompleteness theorems"],
 }
 for src, tgts in NOTE_LINKS.items():
     link(src, *tgts)
 # "Unsorted scraps" and "Old meeting template" stay orphans on purpose.
 
 PROJECTS = {
-    "Learn physics from scratch": ["The Feynman Lectures on Physics", "Electricity basics", "Atomic theory",
-                                   "Quantum electrodynamics", "Feynman technique"],
+    "Learn physics from scratch": ["The Feynman Lectures on Physics", "Electricity basics", "Feynman technique"],
     "Build a Zettelkasten": ["Zettelkasten", "How to Take Smart Notes", "Note-taking workflow"],
-    "Blog series: history of computing": ["Analytical Engine", "Turing machine", "Information theory",
-                                          "The Innovators", "Ada Lovelace's notes on the Engine"],
+    "Blog series: history of computing": ["Analytical Engine", "Turing machine", "The Innovators"],
     "Morning routine": ["Habit stacking", "Deep work", "Pomodoro"],
     "Read 24 books this year": ["Reading list"],
 }
@@ -152,24 +148,32 @@ for p, tgts in PROJECTS.items():
 IDEAS = {
     "App: spaced repetition for quotes": ["Spaced repetition", "Zettelkasten"],
     "Essay: Babbage and Lovelace": ["Charles Babbage", "Ada Lovelace", "Blog series: history of computing"],
-    "Explain entropy with coffee": ["Entropy", "Feynman technique"],
+    "Explain entropy with coffee": ["Entropy"],
     "Reading group on GEB": ["Gödel, Escher, Bach", "Strange loops"],
-    "Talk: what Hamming got right": ["You and Your Research (Hamming talk)", "The Art of Doing Science and Engineering"],
+    "Talk: what Hamming got right": ["You and Your Research (Hamming talk)", "The Art of Doing Science and Engineering", "Generalists vs specialists"],
     "Map of my mental models": ["Mental models"],
 }
 for i, tgts in IDEAS.items():
     rec("Ideas", i)
     link(i, *tgts)
 
-# Journal days: each links to a few pages that were worked on that day.
-DAYS = ["Mon Oct 5", "Tue Oct 6", "Wed Oct 7", "Fri Oct 9", "Mon Oct 12", "Wed Oct 14", "Thu Oct 15",
-        "Mon Oct 19", "Tue Oct 20", "Thu Oct 22", "Mon Oct 26", "Wed Oct 28", "Fri Oct 30",
-        "Mon Nov 2", "Tue Nov 3", "Thu Nov 5", "Mon Nov 9", "Wed Nov 11", "Fri Nov 13",
-        "Mon Nov 16", "Wed Nov 18", "Mon Nov 23", "Wed Nov 25", "Mon Nov 30"]
-pool = NOTES[:31] + list(PROJECTS) + list(BOOKS) + list(IDEAS)
+# Journal days: each one is about a single topic and links to 1-2 pages from it,
+# so the graph forms readable clusters instead of a hairball.
+TOPICS = {
+    "physics": ["The Feynman Lectures on Physics", "Electricity basics", "Atomic theory", "Quantum electrodynamics",
+                "Learn physics from scratch", "Radioactivity"],
+    "computing": ["Analytical Engine", "Turing machine", "Information theory", "Blog series: history of computing",
+                  "Enigma machine", "The Innovators"],
+    "notes": ["Zettelkasten", "Note-taking workflow", "Build a Zettelkasten", "Spaced repetition"],
+    "focus": ["Deep work", "Habit stacking", "Morning routine", "Pomodoro", "Weekly review"],
+    "mind": ["Cognitive biases", "Mental models", "Strange loops", "Generalists vs specialists"],
+}
+DAYS = ["Mon Oct 5", "Wed Oct 7", "Fri Oct 9", "Mon Oct 12", "Wed Oct 14", "Mon Oct 19", "Thu Oct 22",
+        "Mon Oct 26", "Fri Oct 30", "Tue Nov 3", "Mon Nov 9", "Fri Nov 13", "Wed Nov 18", "Mon Nov 23"]
+topic_names = list(TOPICS)
 for n, day in enumerate(DAYS):
     rec("Journal", day, guid="S-%s-P000000000-0-2026%04d" % (CG["Journal"], 1005 + n))
-    link(day, *rng.sample(pool, rng.randint(1, 4)))
+    link(day, *rng.sample(TOPICS[topic_names[n % len(topic_names)]], rng.randint(1, 2)))
     if rng.random() < 0.3:
         tag(day, "#task")
 

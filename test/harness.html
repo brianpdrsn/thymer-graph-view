@@ -101,10 +101,11 @@ window.GV_CENTER = P.get('center') || null;
 		view.setSetting('localNeighbours', true, 'filter'); view.setSetting('localDepth', 1, 'filter');
 		view.setSetting('mode', 'global', 'filter');
 		document.getElementById('err').textContent += R.join('\n') + '\n';
+		if (window.dump) dump('GVTEST\n' + R.join('\n') + '\nGVTEST END\n');
 	}
 	view.draw();
 	document.title = 'k=' + view.view.k.toFixed(2) + ' OK ' + view.visible.length + ' nodes ' + view.visibleLinks.length + ' links | ' + view.stats.textContent + ' | msg=' + (view.msg.hidden ? '' : view.msg.textContent);
 	window.GV_VIEW = view;
-})().catch(e => { document.getElementById('err').textContent += 'FAIL: ' + (e.stack || e) + '\n'; });
+})().catch(e => { document.getElementById('err').textContent += 'FAIL: ' + (e.stack || e) + '\n'; if (window.dump) dump('GVTEST FAIL ' + (e.stack || e) + '\n'); });
 </script>
 </body></html>
