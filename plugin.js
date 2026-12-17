@@ -32,7 +32,8 @@ const GV_DEFAULTS = {
 	colorByCollection: true,
 	groups: [],              // custom colour groups: [{id, query, color}], first match wins
 	arrows: false,
-	textSize: 12,            // label font size in px
+	showDetails: true,       // hover card lists the page's fields (Author, Status, …)
+	textSize: 12,           // label font size in px
 	textFade: 1.0,           // 0..3 — higher means labels appear only when zoomed in further
 	nodeSize: 1.0,           // 0.3..3
 	linkWidth: 1.0,          // 0.2..4
@@ -61,6 +62,63 @@ function gvLoadSettings() {
 
 function gvSaveSettings(s) {
 	try { localStorage.setItem(GV_STORE_KEY, JSON.stringify(s)); } catch (e) { /* storage unavailable */ }
+}
+
+/* Hover card: which field types to show, and Thymer's built-in fields to leave out
+   (the title is drawn on the graph, and the edit date gets its own line). */
+const GV_CARD_TYPES = new Set(['text', 'number', 'choice', 'datetime', 'record', 'url', 'hashtag', 'dynamic']);
+const GV_CARD_SKIP_IDS = new Set(['title', 'updated_at', 'created_at', 'banner', 'collection', 'icon']);
+const GV_CARD_MAX_FIELDS = 6;
+
+function gvFmtDate(d) {
+	if (!(d instanceof Date) || isNaN(d)) return '';
+	try { return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }); } catch (e) { return d.toISOString().slice(0, 10); }
+}
+
+/** Readable text for one field of a record, or '' when it is empty. */
+function gvFieldText(rec, field) {
+	let p = null;
+	try { p = rec.prop(field.label); } catch (e) { p = null; }
+	if (!p) return '';
+	const tryList = fn => { try { return (fn() || []).filter(v => v !== null && v !== undefined && v !== ''); } catch (e) { return []; } };
+	let vals;
+	switch (field.type) {
+		case 'choice': vals = tryList(() => p.selectedChoiceLabels()); if (!vals.length) vals = tryList(() => [p.choiceLabel()]); break;
+		case 'number': vals = tryList(() => p.numbers()).map(n => String(n)); break;
+		case 'datetime': vals = tryList(() => p.dates()).map(gvFmtDate); break;
+		case 'record': vals = tryList(() => p.linkedRecords()).map(r => { try { return r.getName(); } catch (e) { return ''; } }); break;
+		default: vals = tryList(() => p.texts()); if (!vals.length) vals = tryList(() => [p.text()]);
+	}
+	const out = vals.filter(Boolean).join(', ').replace(/\s+/g, ' ').trim();
+	return out.length > 160 ? out.slice(0, 158) + '…' : out;
+}
+
+/**
+ * Shortest path between two nodes, following links in either direction.
+ * `adj` maps id -> Set(ids). Returns the list of ids from `from` to `to`, or null.
+ */
+function gvShortestPath(adj, from, to) {
+	if (from === to) return [from];
+	const prev = new Map([[from, null]]);
+	let frontier = [from];
+	while (frontier.length) {
+		const next = [];
+		for (const id of frontier) {
+			for (const nb of adj.get(id) || []) {
+				if (prev.has(nb)) continue;
+				prev.set(nb, id);
+				if (nb === to) {
+					const path = [to];
+					let cur = id;
+					while (cur !== null) { path.push(cur); cur = prev.get(cur); }
+					return path.reverse();
+				}
+				next.push(nb);
+			}
+		}
+		frontier = next;
+	}
+	return null;
 }
 
 function gvClamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -168,9 +226,13 @@ class GVGraphData {
 			try { conf = c.getConfiguration() || {}; } catch (e) { conf = {}; }
 			const guid = c.getGuid();
 			const recordFields = (conf.fields || []).filter(f => f.type === 'record' && f.active !== false).map(f => f.label);
+			// Fields worth showing in the hover card, in the collection's own order.
+			const cardFields = (conf.fields || [])
+				.filter(f => f && f.label && f.active !== false && GV_CARD_TYPES.has(f.type) && !GV_CARD_SKIP_IDS.has(f.id))
+				.map(f => ({ label: f.label, type: f.type }));
 			let journal = false;
 			try { journal = !!c.isJournalPlugin(); } catch (e) { journal = false; }
-			this.collections.set(guid, { guid, name: c.getName() || conf.name || 'Untitled', icon: conf.icon || '', journal, recordFields });
+			this.collections.set(guid, { guid, name: c.getName() || conf.name || 'Untitled', icon: conf.icon || '', journal, recordFields, cardFields });
 			let recs = [];
 			try { recs = await c.getAllRecords(); } catch (e) { recs = []; }
 			for (const r of recs) {
@@ -510,6 +572,14 @@ class GVView {
 		this.destroyed = false;
 		this.theme = null;
 		this.centerId = null;
+		this.explore = null;          // explore mode: {id, trail:[ids], free:boolean}
+		this.pathOpen = false;        // path finder bar shown
+		this.pathFrom = null;         // path finder endpoints (page ids)
+		this.pathTo = null;
+		this.path = null;             // ids along the found path, or null
+		this.pathEdges = new Set();   // 'a|b' keys of links on the path (both orders)
+		this.cardCache = new Map();   // id -> hover card HTML (cleared when the graph data changes)
+		this.cardVersion = -1;
 		this.build();
 		this.unsub = this.data.onChange(() => this.rebuild(false));
 		this.start();
@@ -536,7 +606,31 @@ class GVView {
 			</div>
 			<button class="gv-gear" title="Graph settings"><i class="ti ti-adjustments-horizontal"></i></button>
 			<div class="gv-drawer"></div>
+			<div class="gv-path" hidden>
+				<div class="gv-path-fields">
+					<div class="gv-path-field"><i class="ti ti-circle-dot"></i>
+						<input data-end="from" type="text" placeholder="From page…" spellcheck="false" autocomplete="off">
+						<div class="gv-suggest" hidden></div></div>
+					<button class="gv-icon-btn gv-path-swap" title="Swap"><i class="ti ti-arrows-up-down"></i></button>
+					<div class="gv-path-field"><i class="ti ti-flag"></i>
+						<input data-end="to" type="text" placeholder="To page…" spellcheck="false" autocomplete="off">
+						<div class="gv-suggest" hidden></div></div>
+					<button class="gv-icon-btn gv-path-close" title="Close (Esc)"><i class="ti ti-x"></i></button>
+				</div>
+				<div class="gv-path-result"></div>
+			</div>
+			<div class="gv-explore" hidden>
+				<div class="gv-explore-trail"></div>
+				<div class="gv-explore-btns">
+					<button class="gv-explore-back" title="Back (Backspace)"><i class="ti ti-arrow-back-up"></i> Back</button>
+					<button class="gv-explore-open" title="Open this page (Enter)"><i class="ti ti-external-link"></i> Open</button>
+					<button class="gv-explore-exit" title="Stop exploring (Esc)"><i class="ti ti-x"></i></button>
+				</div>
+				<div class="gv-explore-hint">Click a linked page or use the arrow keys to move</div>
+			</div>
 			<div class="gv-zoom">
+				<button data-z="explore" title="Explore: walk from page to page"><i class="ti ti-compass"></i></button>
+				<button data-z="path" title="Find the path between two pages"><i class="ti ti-route"></i></button>
 				<button data-z="in" title="Zoom in"><i class="ti ti-plus"></i></button>
 				<button data-z="out" title="Zoom out"><i class="ti ti-minus"></i></button>
 				<button data-z="fit" title="Fit to screen"><i class="ti ti-focus-centered"></i></button>
@@ -544,6 +638,7 @@ class GVView {
 			<div class="gv-message" hidden></div>
 			<div class="gv-tip" hidden></div>`;
 		root.appendChild(wrap);
+		wrap.tabIndex = -1;           // focusable, so it receives keys while exploring
 		this.wrap = wrap;
 		this.canvas = wrap.querySelector('.gv-canvas');
 		this.ctx = this.canvas.getContext('2d');
@@ -571,9 +666,13 @@ class GVView {
 		wrap.querySelectorAll('.gv-zoom button').forEach(b => b.addEventListener('click', () => {
 			const z = b.dataset.z;
 			if (z === 'fit') this.fit(true);
+			else if (z === 'explore') { if (this.explore) this.stopExplore(); else this.startExplore(); }
+			else if (z === 'path') { if (this.pathOpen) this.closePath(); else this.openPath(); }
 			else this.zoomAt(this.w / 2, this.h / 2, z === 'in' ? 1.3 : 1 / 1.3);
 		}));
 
+		this.bindPath();
+		this.bindExplore();
 		this.bindPointer();
 		this.resizeObs = new ResizeObserver(() => this.resize());
 		this.resizeObs.observe(wrap);
@@ -651,7 +750,7 @@ class GVView {
 				toggle('colorByCollection', 'Colour by collection') +
 				(collections || '<div class="gv-row gv-muted">No collections</div>'))}
 			${section('display', 'Display',
-				toggle('arrows', 'Arrows') + slider('textFade', 'Text fade threshold', 0, 3, 0.1) +
+				toggle('arrows', 'Arrows') + toggle('showDetails', 'Page details on hover', 'Show fields such as Author and Status in the hover card') + slider('textFade', 'Text fade threshold', 0, 3, 0.1) +
 				slider('textSize', 'Text size', 9, 20, 1) +
 				slider('nodeSize', 'Node size', 0.3, 3, 0.05) + slider('linkWidth', 'Link thickness', 0.2, 4, 0.1) +
 				'<button class="gv-wide-btn gv-animate"><i class="ti ti-player-play"></i> Animate</button>')}
@@ -668,7 +767,7 @@ class GVView {
 		const kindOf = key => ({
 			localDepth: 'filter', localIncoming: 'filter', localOutgoing: 'filter', localNeighbours: 'filter',
 			showInline: 'filter', showProperty: 'filter', showTags: 'tags', showOrphans: 'filter', showJournal: 'filter',
-			colorByCollection: 'draw', arrows: 'draw', textFade: 'draw', textSize: 'draw', nodeSize: 'draw', linkWidth: 'draw',
+			colorByCollection: 'draw', arrows: 'draw', showDetails: 'draw', textFade: 'draw', textSize: 'draw', nodeSize: 'draw', linkWidth: 'draw',
 			centerForce: 'force', repelForce: 'force', linkForce: 'force', linkDistance: 'force',
 		}[key] || 'draw');
 		d.querySelectorAll('input[type=range]').forEach(inp => inp.addEventListener('input', () => {
@@ -862,6 +961,8 @@ class GVView {
 			tagsByPage.get(e.s).add(e.t.slice(4));
 		}
 		this.tagsByPage = tagsByPage;
+		this.computePath();
+		const pathIds = new Set(this.path || []);
 
 		// 1. node filter
 		const allowed = new Set();
@@ -876,6 +977,8 @@ class GVView {
 		// The open page is always part of the local graph, even if filtered out.
 		this.centerId = s.mode === 'local' ? this.plugin.currentRecordGuid : null;
 		if (this.centerId && data.nodes.has(this.centerId)) allowed.add(this.centerId);
+		// So is a found path, even through pages the search would hide.
+		for (const id of pathIds) allowed.add(id);
 
 		// 2. adjacency among allowed nodes
 		const adj = new Map();
@@ -914,11 +1017,13 @@ class GVView {
 					frontier = next;
 				}
 			}
+			for (const id of pathIds) keep.add(id);
 		}
 		// In the local graph, only show links that fit the direction settings:
 		// away from the centre = outgoing, towards it = incoming, same distance = a neighbour link.
 		const localLinkOk = e => {
 			if (s.mode !== 'local') return true;
+			if (this.pathEdges.has(e.s + '|' + e.t)) return true;
 			const ls = level.get(e.s), lt = level.get(e.t);
 			if (ls === undefined || lt === undefined) return false;
 			if (lt > ls) return s.localOutgoing;
@@ -930,7 +1035,7 @@ class GVView {
 		if (!s.showOrphans) {
 			const linked = new Set();
 			for (const e of links) if (keep.has(e.s) && keep.has(e.t) && localLinkOk(e)) { linked.add(e.s); linked.add(e.t); }
-			keep = new Set(Array.from(keep).filter(id => linked.has(id) || id === this.centerId));
+			keep = new Set(Array.from(keep).filter(id => linked.has(id) || id === this.centerId || pathIds.has(id)));
 		}
 
 		// 5. sim nodes — reuse positions, spawn new nodes next to a neighbour
@@ -985,6 +1090,9 @@ class GVView {
 		else this.showMessage(null);
 
 		if (this.hover && !this.positions.get(this.hover.id)) this.hover = null;
+		if (this.explore && !neighbours.has(this.explore.id)) this.stopExplore();
+		else if (this.explore) this.renderExplore();
+		if (this.pathOpen) this.renderPathResult();
 		// Refresh the Groups list when collections appear (e.g. after the first load) or counts change.
 		const groupSig = this.groupList().map(g => g.guid).join(',');
 		if (this.drawer.classList.contains('is-open')) {
@@ -1012,6 +1120,313 @@ class GVView {
 		this.drawer.querySelectorAll('[data-gcount]').forEach(el => {
 			const g = (this.settings.groups || []).find(x => x.id === el.dataset.gcount);
 			el.textContent = g && g.query.trim() ? (byGroup.get(g.id) || 0) : '';
+		});
+	}
+
+	/* --- Path finder ---------------------------------------------------------- */
+
+	/** Find the shortest path between the chosen pages, using the current link and collection filters. */
+	computePath() {
+		this.path = null;
+		this.pathEdges = new Set();
+		const from = this.pathFrom, to = this.pathTo;
+		if (!from || !to) return;
+		const s = this.settings, data = this.data;
+		if (!data.nodes.has(from) || !data.nodes.has(to)) return;
+		const ok = id => {
+			if (id === from || id === to) return true;
+			const n = data.nodes.get(id);
+			if (!n) return false;
+			if (n.kind === 'tag' && !s.showTags) return false;
+			if (s.hidden[n.coll]) return false;
+			if (n.journal && !s.showJournal) return false;
+			return true;
+		};
+		const adj = new Map();
+		const add = (a, b) => { if (!adj.has(a)) adj.set(a, new Set()); adj.get(a).add(b); };
+		for (const e of data.edges.values()) {
+			if (e.kind === 'tag' && !s.showTags) continue;
+			if (e.kind === 'link' && !((e.line && s.showInline) || (e.prop && s.showProperty))) continue;
+			if (!ok(e.s) || !ok(e.t)) continue;
+			add(e.s, e.t); add(e.t, e.s);
+		}
+		const path = gvShortestPath(adj, from, to);
+		if (!path) return;
+		this.path = path;
+		for (let i = 0; i < path.length - 1; i++) {
+			this.pathEdges.add(path[i] + '|' + path[i + 1]);
+			this.pathEdges.add(path[i + 1] + '|' + path[i]);
+		}
+	}
+
+	openPath() {
+		if (this.explore) this.stopExplore();
+		this.pathOpen = true;
+		this.pathEl.hidden = false;
+		this.wrap.querySelector('[data-z="path"]').classList.add('is-active');
+		// Start from the selected page, or the page open in the other panel.
+		const start = (this.selected && this.selected.node && this.selected.node.kind === 'page' && this.selected.id)
+			|| (this.data.nodes.has(this.plugin.currentRecordGuid) ? this.plugin.currentRecordGuid : null);
+		if (start && !this.pathFrom) this.setPathEnd('from', start, true);
+		this.renderPathResult();
+		const empty = this.pathEl.querySelector(this.pathFrom ? 'input[data-end="to"]' : 'input[data-end="from"]');
+		try { empty.focus({ preventScroll: true }); } catch (e) { empty.focus(); }
+	}
+
+	closePath() {
+		this.pathOpen = false;
+		this.pathFrom = this.pathTo = null;
+		this.path = null;
+		this.pathEdges = new Set();
+		this.pathEl.hidden = true;
+		this.pathEl.querySelectorAll('input').forEach(i => { i.value = ''; });
+		this.pathEl.querySelectorAll('.gv-suggest').forEach(el => { el.hidden = true; });
+		this.wrap.querySelector('[data-z="path"]').classList.remove('is-active');
+		this.rebuild(false);
+	}
+
+	/** Set one end of the path ('from' or 'to') to a page id (or null). */
+	setPathEnd(end, id, quiet) {
+		if (end === 'from') this.pathFrom = id; else this.pathTo = id;
+		const inp = this.pathEl.querySelector(`input[data-end="${end}"]`);
+		const n = id && this.data.nodes.get(id);
+		inp.value = n ? n.label : '';
+		inp.parentElement.querySelector('.gv-suggest').hidden = true;
+		if (quiet) return;
+		this.rebuild(false);
+		if (this.path) {
+			const ns = this.path.map(x => this.positions.get(x)).filter(Boolean);
+			this.fitPending = false;
+			this.fit(true, ns);
+		} else if (!this.pathFrom || !this.pathTo) {
+			const other = this.pathEl.querySelector(`input[data-end="${end === 'from' ? 'to' : 'from'}"]`);
+			if (!other.value) try { other.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+		}
+	}
+
+	renderPathResult() {
+		const el = this.pathEl.querySelector('.gv-path-result');
+		const label = id => { const n = this.data.nodes.get(id); return n ? n.label : '?'; };
+		if (!this.pathFrom || !this.pathTo) {
+			el.innerHTML = '<span class="gv-muted">Type two page names, or click two pages on the graph.</span>';
+			return;
+		}
+		if (!this.path) {
+			el.innerHTML = `<span class="gv-muted">No connection between <b>${gvEsc(label(this.pathFrom))}</b> and <b>${gvEsc(label(this.pathTo))}</b> with the current filters.</span>`;
+			return;
+		}
+		const steps = this.path.length - 1;
+		const parts = [];
+		this.path.forEach((id, i) => {
+			if (i > 0) {
+				const a = this.path[i - 1];
+				const fwd = this.data.edges.has(a + '>' + id), back = this.data.edges.has(id + '>' + a);
+				const arrow = fwd && back ? '↔' : back ? '←' : '→';
+				const how = fwd && back ? 'They link to each other' : back ? `${label(id)} links to ${label(a)}` : `${label(a)} links to ${label(id)}`;
+				parts.push(`<span class="gv-path-arrow" title="${gvEsc(how)}">${arrow}</span>`);
+			}
+			parts.push(`<button class="gv-chip" data-open="${gvEsc(id)}" title="Open page">${gvEsc(label(id))}</button>`);
+		});
+		el.innerHTML = `<span class="gv-muted">${steps === 0 ? 'Same page' : steps + ' step' + (steps === 1 ? '' : 's')}:</span> ${parts.join(' ')}`;
+		el.querySelectorAll('[data-open]').forEach(b => b.addEventListener('click', ev => {
+			this.plugin.openRecord(b.dataset.open, this.panel, ev.metaKey || ev.ctrlKey);
+		}));
+	}
+
+	/** Pages whose title contains the text: titles starting with it first, then the most linked. */
+	suggestPages(text) {
+		const q = text.trim().toLowerCase();
+		if (!q) return [];
+		const out = [];
+		for (const n of this.data.nodes.values()) {
+			if (n.kind !== 'page') continue;
+			const i = n.label.toLowerCase().indexOf(q);
+			if (i >= 0) out.push({ n, score: (i === 0 ? 0 : 1) });
+		}
+		out.sort((a, b) => a.score - b.score || b.n.degree - a.n.degree || a.n.label.localeCompare(b.n.label));
+		return out.slice(0, 8).map(x => x.n);
+	}
+
+	bindPath() {
+		const bar = this.wrap.querySelector('.gv-path');
+		this.pathEl = bar;
+		bar.querySelector('.gv-path-close').addEventListener('click', () => this.closePath());
+		bar.querySelector('.gv-path-swap').addEventListener('click', () => {
+			const f = this.pathFrom, t = this.pathTo;
+			this.setPathEnd('from', t, true);
+			this.setPathEnd('to', f);
+		});
+		bar.querySelectorAll('input[data-end]').forEach(inp => {
+			const end = inp.dataset.end;
+			const box = inp.parentElement.querySelector('.gv-suggest');
+			let items = [], active = 0;
+			const show = () => {
+				items = this.suggestPages(inp.value);
+				active = 0;
+				if (!items.length) { box.hidden = true; return; }
+				box.innerHTML = items.map((n, i) => {
+					const c = this.data.collections.get(n.coll);
+					return `<button data-i="${i}" class="${i === active ? 'is-active' : ''}"><span>${gvEsc(n.label)}</span><small>${gvEsc(c ? c.name : '')}</small></button>`;
+				}).join('');
+				box.querySelectorAll('button').forEach(b => b.addEventListener('mousedown', ev => {
+					ev.preventDefault();   // keep focus in the input until the choice is made
+					this.setPathEnd(end, items[+b.dataset.i].id);
+				}));
+				box.hidden = false;
+			};
+			const mark = () => box.querySelectorAll('button').forEach((b, i) => b.classList.toggle('is-active', i === active));
+			inp.addEventListener('input', () => {
+				// Typing replaces a chosen page.
+				if ((end === 'from' ? this.pathFrom : this.pathTo)) {
+					if (end === 'from') this.pathFrom = null; else this.pathTo = null;
+					this.rebuild(false);
+				}
+				show();
+			});
+			inp.addEventListener('focus', () => { if (!(end === 'from' ? this.pathFrom : this.pathTo)) show(); });
+			inp.addEventListener('blur', () => { setTimeout(() => { box.hidden = true; }, 100); });
+			inp.addEventListener('keydown', ev => {
+				ev.stopPropagation();   // keep Thymer's own shortcuts out of the text field
+				if (ev.key === 'ArrowDown' && items.length) { active = (active + 1) % items.length; mark(); ev.preventDefault(); }
+				else if (ev.key === 'ArrowUp' && items.length) { active = (active - 1 + items.length) % items.length; mark(); ev.preventDefault(); }
+				else if (ev.key === 'Enter') { if (!box.hidden && items[active]) this.setPathEnd(end, items[active].id); ev.preventDefault(); }
+				else if (ev.key === 'Escape') { if (!box.hidden) box.hidden = true; else this.closePath(); ev.preventDefault(); }
+			});
+		});
+	}
+
+	/* --- Explore mode ------------------------------------------------------------ */
+
+	/** Walk the graph one link at a time, starting from a page (or the selected / open / most linked page). */
+	startExplore(id) {
+		const visible = x => x && this.neighbours.has(x);
+		if (!visible(id)) {
+			id = [this.selected && this.selected.id, this.centerId, this.plugin.currentRecordGuid].find(visible) || null;
+			if (!id && this.visible.length) id = this.visible.reduce((a, b) => ((b.node && b.node.degree) > (a.node && a.node.degree) ? b : a)).id;
+		}
+		if (!visible(id)) return;
+		if (this.pathOpen) this.closePath();
+		this.explore = { id, trail: [], free: false };
+		this.selected = null;
+		this.fitPending = false;
+		try { this.wrap.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+		this.exploreEl.hidden = false;
+		this.wrap.querySelector('[data-z="explore"]').classList.add('is-active');
+		this.renderExplore();
+		this.followExplore(true);
+	}
+
+	stopExplore() {
+		if (!this.explore) return;
+		this.explore = null;
+		this.exploreEl.hidden = true;
+		this.wrap.querySelector('[data-z="explore"]').classList.remove('is-active');
+		this.needsDraw = true;
+		this.wake();
+	}
+
+	exploreTo(id) {
+		const ex = this.explore;
+		if (!ex || id === ex.id || !this.neighbours.has(id)) return;
+		ex.trail.push(ex.id);
+		if (ex.trail.length > 100) ex.trail.shift();
+		ex.id = id;
+		ex.free = false;
+		this.renderExplore();
+		this.followExplore(true);
+	}
+
+	exploreBack(toIndex) {
+		const ex = this.explore;
+		if (!ex || !ex.trail.length) return;
+		const i = toIndex == null ? ex.trail.length - 1 : toIndex;
+		const id = ex.trail[i];
+		ex.trail = ex.trail.slice(0, i);
+		if (!this.neighbours.has(id)) { this.renderExplore(); return; }
+		ex.id = id;
+		ex.free = false;
+		this.renderExplore();
+		this.followExplore(true);
+	}
+
+	/** Move to the linked page that lies most nearly in the direction (dx, dy) on screen. */
+	exploreDir(dx, dy) {
+		const ex = this.explore;
+		const cur = ex && this.positions.get(ex.id);
+		if (!cur) return;
+		let best = null, bestScore = Infinity;
+		for (const id of this.neighbours.get(ex.id) || []) {
+			const n = this.positions.get(id);
+			if (!n) continue;
+			const vx = n.x - cur.x, vy = n.y - cur.y;
+			const len = Math.hypot(vx, vy) || 1;
+			const cos = (vx * dx + vy * dy) / len;
+			if (cos < 0.25) continue;                 // more than ~75° off: not in that direction
+			const score = (1 - cos) * 4 + len / 1000;   // mostly the angle, then the closer page
+			if (score < bestScore) { bestScore = score; best = id; }
+		}
+		if (best) this.exploreTo(best);
+	}
+
+	/** Centre the camera on the explored page (smoothly, or one easing step while the layout moves). */
+	followExplore(smooth) {
+		const ex = this.explore;
+		const sn = ex && this.positions.get(ex.id);
+		if (!sn) return;
+		const k = smooth ? gvClamp(Math.max(this.view.k, 1.1), 0.05, 2.5) : this.view.k;
+		const top = (this.topInset || 0) + 44;
+		const bottom = this.exploreEl.offsetHeight + 20;
+		const cy = top + Math.max(80, this.h - top - bottom) / 2;
+		const target = { k, x: this.w / 2 - sn.x * k, y: cy - sn.y * k };
+		if (smooth) { this.animateView(target); return; }
+		this.view.x += (target.x - this.view.x) * 0.2;
+		this.view.y += (target.y - this.view.y) * 0.2;
+	}
+
+	renderExplore() {
+		const ex = this.explore;
+		if (!ex) return;
+		const label = id => { const n = this.data.nodes.get(id); return n ? n.label : '?'; };
+		const from = Math.max(0, ex.trail.length - 4);
+		const crumbs = [];
+		if (from > 0) crumbs.push('<span class="gv-muted">…</span>');
+		for (let i = from; i < ex.trail.length; i++) crumbs.push(`<button class="gv-crumb" data-back="${i}" title="Go back here">${gvEsc(label(ex.trail[i]))}</button>`);
+		const links = (this.neighbours.get(ex.id) || new Set()).size;
+		crumbs.push(`<b>${gvEsc(label(ex.id))}</b><span class="gv-muted"> · ${links} link${links === 1 ? '' : 's'}</span>`);
+		const trail = this.exploreEl.querySelector('.gv-explore-trail');
+		trail.innerHTML = crumbs.join('<i class="ti ti-chevron-right gv-muted"></i>');
+		trail.querySelectorAll('[data-back]').forEach(b => b.addEventListener('click', () => this.exploreBack(+b.dataset.back)));
+		this.exploreEl.querySelector('.gv-explore-back').disabled = !ex.trail.length;
+		const node = this.data.nodes.get(ex.id);
+		this.exploreEl.querySelector('.gv-explore-open').disabled = !node || node.kind !== 'page';
+		this.needsDraw = true;
+		this.wake();
+	}
+
+	bindExplore() {
+		this.exploreEl = this.wrap.querySelector('.gv-explore');
+		this.exploreEl.querySelector('.gv-explore-back').addEventListener('click', () => this.exploreBack());
+		this.exploreEl.querySelector('.gv-explore-exit').addEventListener('click', () => this.stopExplore());
+		this.exploreEl.querySelector('.gv-explore-open').addEventListener('click', ev => {
+			if (this.explore) this.plugin.openRecord(this.explore.id, this.panel, ev.metaKey || ev.ctrlKey);
+		});
+		this.wrap.addEventListener('keydown', ev => {
+			if (ev.target && /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName)) return;
+			let handled = true;
+			if (this.explore) {
+				switch (ev.key) {
+					case 'ArrowLeft': this.exploreDir(-1, 0); break;
+					case 'ArrowRight': this.exploreDir(1, 0); break;
+					case 'ArrowUp': this.exploreDir(0, -1); break;
+					case 'ArrowDown': this.exploreDir(0, 1); break;
+					case 'Backspace': this.exploreBack(); break;
+					case 'Enter': { const n = this.data.nodes.get(this.explore.id); if (n && n.kind === 'page') this.plugin.openRecord(n.id, this.panel, ev.metaKey || ev.ctrlKey); break; }
+					case 'Escape': this.stopExplore(); break;
+					default: handled = false;
+				}
+			} else if (ev.key === 'Escape' && this.pathOpen) this.closePath();
+			else handled = false;
+			if (handled) { ev.preventDefault(); ev.stopPropagation(); }
 		});
 	}
 
@@ -1051,8 +1466,11 @@ class GVView {
 		if (this.destroyed) return;
 		this.showMessage(null);
 		this.fitPending = true;
-		if (this.settings.showTags && !this.data.tagsLoaded) { this.loadTags(); return; }
-		this.rebuild(true);
+		if (this.settings.showTags && !this.data.tagsLoaded) await this.loadTags();
+		else this.rebuild(true);
+		if (this.destroyed) return;
+		this.ready = true;
+		if (this.onReady) { const fn = this.onReady; this.onReady = null; try { fn(this); } catch (e) { console.error('[graph-view]', e); } }
 	}
 
 	destroy() {
@@ -1138,6 +1556,7 @@ class GVView {
 			active = true;
 			if (this.fitPending && this.visible.length) this.fit(false);
 			if (this.fitPending && this.visible.length && this.sim.alpha < 0.08) this.fitPending = false;
+			if (this.explore && !this.explore.free && !this.anim) this.followExplore(false);
 		}
 		if (active || this.needsDraw) { this.draw(); this.needsDraw = false; }
 		if (active || this.anim) this.wake();
@@ -1145,8 +1564,9 @@ class GVView {
 
 	/* --- Camera ------------------------------------------------------------------ */
 
-	fit(smooth) {
-		const ns = this.visible;
+	/** Fit the view to all visible nodes, or to `nodes` when given. */
+	fit(smooth, nodes) {
+		const ns = nodes && nodes.length ? nodes : this.visible;
 		if (!ns.length) return;
 		let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
 		for (const n of ns) { if (n.x < x0) x0 = n.x; if (n.x > x1) x1 = n.x; if (n.y < y0) y0 = n.y; if (n.y > y1) y1 = n.y; }
@@ -1248,8 +1668,9 @@ class GVView {
 				this.drag = null;
 				return;
 			}
+			try { this.wrap.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
 			const n = this.nodeAt(p.x, p.y);
-			this.drag = { node: n, start: p, last: p, moved: false, button: ev.button, mod: ev.metaKey || ev.ctrlKey };
+			this.drag = { node: n, start: p, last: p, moved: false, button: ev.button, mod: ev.metaKey || ev.ctrlKey, alt: ev.altKey };
 			if (n) { n.fx = n.x; n.fy = n.y; }
 			this.fitPending = false;
 		});
@@ -1275,6 +1696,7 @@ class GVView {
 						this.sim.reheat(0.25);
 					}
 				} else if (dr.moved) {
+					if (this.explore) this.explore.free = true;   // the user took the camera
 					this.view.x += p.x - dr.last.x;
 					this.view.y += p.y - dr.last.y;
 				}
@@ -1302,8 +1724,11 @@ class GVView {
 			if (dr.node) {
 				dr.node.fx = null; dr.node.fy = null;
 				this.sim.alphaTarget = 0;
-				if (!dr.moved && ev.type === 'pointerup' && dr.button === 0) this.open(dr.node, dr.mod || ev.metaKey || ev.ctrlKey);
-			} else if (!dr.moved && ev.type === 'pointerup' && this.selected) {
+				if (!dr.moved && ev.type === 'pointerup' && dr.button === 0) {
+					if (dr.alt || ev.altKey) this.startExplore(dr.node.id);   // Alt/Option-click: explore from here
+					else this.open(dr.node, dr.mod || ev.metaKey || ev.ctrlKey);
+				}
+			} else if (!dr.moved && ev.type === 'pointerup' && this.selected && !this.explore) {
 				this.selected = null;
 			}
 			this.needsDraw = true;
@@ -1322,13 +1747,38 @@ class GVView {
 		});
 	}
 
-	/** Small info card under the hovered page's label: its collection and number of links. */
-	updateTip(n) {
-		if (!n || !n.node) { this.tip.hidden = true; return; }
-		const node = n.node;
+	/** Contents of the hover card: collection, number of links, the page's filled-in fields and when it was edited. */
+	cardHtml(node) {
 		const coll = this.data.collections.get(node.coll);
 		const where = node.kind === 'tag' ? 'Tag' : (coll ? coll.name : '');
-		this.tip.innerHTML = `<span>${gvEsc(where)} · ${node.degree} link${node.degree === 1 ? '' : 's'}</span>`;
+		let html = `<span>${gvEsc(where)} · ${node.degree} link${node.degree === 1 ? '' : 's'}</span>`;
+		if (node.kind !== 'page' || !this.settings.showDetails) return html;
+		let rec = null;
+		try { rec = this.plugin.data.getRecord(node.id); } catch (e) { rec = null; }
+		if (!rec) return html;
+		const rows = [];
+		for (const f of (coll && coll.cardFields) || []) {
+			const v = gvFieldText(rec, f);
+			// skip empty fields and ones that only repeat the page title
+			if (v && v.toLowerCase() !== node.label.toLowerCase()) rows.push(`<dt>${gvEsc(f.label)}</dt><dd>${gvEsc(v)}</dd>`);
+			if (rows.length >= GV_CARD_MAX_FIELDS) break;
+		}
+		if (rows.length) html += `<dl class="gv-tip-fields">${rows.join('')}</dl>`;
+		let updated = null;
+		try { updated = rec.getUpdatedAt && rec.getUpdatedAt(); } catch (e) { updated = null; }
+		const when = gvFmtDate(updated);
+		if (when) html += `<span class="gv-tip-date">Edited ${gvEsc(when)}</span>`;
+		return html;
+	}
+
+	/** Info card under the hovered page's label. */
+	updateTip(n) {
+		if (!n || !n.node) { this.tip.hidden = true; return; }
+		if (this.cardVersion !== this.data.version) { this.cardCache.clear(); this.cardVersion = this.data.version; }
+		const key = n.id + (this.settings.showDetails ? '+' : '-');
+		let html = this.cardCache.get(key);
+		if (html === undefined) { html = this.cardHtml(n.node); this.cardCache.set(key, html); }
+		if (this.tip.dataset.key !== key) { this.tip.innerHTML = html; this.tip.dataset.key = key; }
 		this.tip.hidden = false;
 		const tw = this.tip.offsetWidth, th = this.tip.offsetHeight;
 		const k = this.view.k;
@@ -1349,6 +1799,13 @@ class GVView {
 	open(sn, newPanel) {
 		const node = sn.node;
 		if (!node) return;
+		// While exploring, a click moves to that page instead of opening it.
+		if (this.explore) { this.exploreTo(sn.id); return; }
+		// While choosing a path, clicks fill in the missing end.
+		if (this.pathOpen && node.kind === 'page' && (!this.pathFrom || !this.pathTo)) {
+			this.setPathEnd(this.pathFrom ? 'to' : 'from', sn.id);
+			return;
+		}
 		// Keep the clicked node highlighted with its neighbours until the background is clicked.
 		this.selected = sn;
 		this.needsDraw = true;
@@ -1387,40 +1844,62 @@ class GVView {
 
 		if (this.selected && !this.positions.has(this.selected.id)) this.selected = null;
 		if (this.selected && !this.visible.includes(this.selected)) this.selected = null;
-		const focus = this.drag && this.drag.node ? this.drag.node : (this.hover || this.selected);
+		const dragNode = this.drag && this.drag.node ? this.drag.node : null;
+		const ex = this.explore ? this.positions.get(this.explore.id) || null : null;
+		const focus = dragNode || this.hover || ex || this.selected;
 		const near = focus ? this.neighbours.get(focus.id) || new Set() : null;
-		const isHot = n => !focus || n === focus || near.has(n.id);
+		const exNear = ex ? this.neighbours.get(ex.id) || new Set() : null;
+		// A found path is highlighted on its own unless a page is hovered, dragged or explored.
+		const pathSet = this.path ? new Set(this.path) : null;
+		const usePath = !!pathSet && !dragNode && !this.hover && !ex;
+		const dim = usePath || !!focus;
+		const isHot = n => usePath ? pathSet.has(n.id) : (!focus || n === focus || near.has(n.id));
+		const isHotLink = l => usePath ? this.pathEdges.has(l.source.id + '|' + l.target.id) : !!focus && (l.source === focus || l.target === focus);
+		const seg = l => { ctx.moveTo(l.source.x * k + tx, l.source.y * k + ty); ctx.lineTo(l.target.x * k + tx, l.target.y * k + ty); };
 
 		// links
 		const lw = Math.max(0.3, s.linkWidth * Math.min(1.4, Math.max(0.5, k)));
 		ctx.lineWidth = lw;
 		ctx.strokeStyle = th.line;
-		ctx.globalAlpha = focus ? 0.12 : 0.45;
+		ctx.globalAlpha = dim ? 0.12 : 0.45;
 		ctx.beginPath();
-		for (const l of this.visibleLinks) {
-			if (focus && (l.source === focus || l.target === focus)) continue;
-			ctx.moveTo(l.source.x * k + tx, l.source.y * k + ty);
-			ctx.lineTo(l.target.x * k + tx, l.target.y * k + ty);
-		}
+		for (const l of this.visibleLinks) if (!isHotLink(l)) seg(l);
 		ctx.stroke();
-		if (focus) {
+		if (dim) {
 			ctx.globalAlpha = 0.95;
 			ctx.strokeStyle = th.accent;
-			ctx.lineWidth = lw * 1.6;
+			ctx.lineWidth = lw * (usePath ? 2.4 : 1.6);
 			ctx.beginPath();
-			for (const l of this.visibleLinks) {
-				if (l.source !== focus && l.target !== focus) continue;
-				ctx.moveTo(l.source.x * k + tx, l.source.y * k + ty);
-				ctx.lineTo(l.target.x * k + tx, l.target.y * k + ty);
-			}
+			for (const l of this.visibleLinks) if (isHotLink(l)) seg(l);
 			ctx.stroke();
+		}
+		// a path stays faintly visible while another page is hovered
+		if (pathSet && !usePath) {
+			ctx.globalAlpha = 0.45;
+			ctx.strokeStyle = th.accent;
+			ctx.lineWidth = lw * 2;
+			ctx.beginPath();
+			for (const l of this.visibleLinks) if (this.pathEdges.has(l.source.id + '|' + l.target.id)) seg(l);
+			ctx.stroke();
+		}
+		// explore: the trail walked so far, as a dashed line
+		if (ex && this.explore.trail.length) {
+			const pts = this.explore.trail.concat([ex.id]).map(id => this.positions.get(id)).filter(Boolean);
+			ctx.globalAlpha = 0.7;
+			ctx.strokeStyle = th.accent;
+			ctx.lineWidth = Math.max(1.5, lw * 1.4);
+			ctx.setLineDash([5, 5]);
+			ctx.beginPath();
+			pts.forEach((p, i) => { const x = p.x * k + tx, y = p.y * k + ty; if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
+			ctx.stroke();
+			ctx.setLineDash([]);
 		}
 
 		// arrows
 		if (s.arrows && k > 0.25) {
 			for (const l of this.visibleLinks) {
-				const hot = focus && (l.source === focus || l.target === focus);
-				ctx.globalAlpha = focus ? (hot ? 0.95 : 0.12) : 0.6;
+				const hot = isHotLink(l);
+				ctx.globalAlpha = dim ? (hot ? 0.95 : 0.12) : 0.6;
 				ctx.fillStyle = hot ? th.accent : th.line;
 				const sx = l.source.x * k + tx, sy = l.source.y * k + ty;
 				const ex = l.target.x * k + tx, ey = l.target.y * k + ty;
@@ -1443,11 +1922,12 @@ class GVView {
 			const x = n.x * k + tx, y = n.y * k + ty;
 			if (x < -r || y < -r || x > this.w + r || y > this.h + r) continue;
 			ctx.globalAlpha = isHot(n) ? 1 : 0.18;
-			ctx.fillStyle = n === focus ? th.accent : this.nodeColor(n);
+			ctx.fillStyle = n === focus && !usePath ? th.accent : this.nodeColor(n);
 			ctx.beginPath();
 			ctx.arc(x, y, r, 0, Math.PI * 2);
 			ctx.fill();
-			if (n.id === this.centerId) {
+			const ring = n.id === this.centerId || n === ex || (pathSet && (n.id === this.pathFrom || n.id === this.pathTo));
+			if (ring) {
 				ctx.globalAlpha = 1;
 				ctx.lineWidth = 2;
 				ctx.strokeStyle = th.accent;
@@ -1471,8 +1951,11 @@ class GVView {
 			const at = fullAt / (1 + 0.18 * Math.sqrt(deg));
 			let a = gvClamp((k - at * 0.75) / (at * 0.25), 0, 1);
 			if (isCenter) a = Math.max(a, 1);
-			// While a page is hovered (or selected), show only that page's own label; its links stay highlighted.
-			if (focus) a = n === focus ? 1 : 0;
+			// A path shows the labels along it; explore shows the current page and where you can go next.
+			// Otherwise, while a page is hovered (or selected), show only that page's own label.
+			if (usePath) a = pathSet.has(n.id) ? 1 : 0;
+			else if (ex) a = (n === ex || exNear.has(n.id) || n === this.hover) ? 1 : 0;
+			else if (focus) a = n === focus ? 1 : 0;
 			if (a <= 0.02) continue;
 			const r = this.screenRadius(n);
 			// The hovered page's title goes above its dot, out of the way of the mouse pointer.
@@ -1537,6 +2020,8 @@ class Plugin extends AppPlugin {
 		});
 		this.ui.addCommandPaletteCommand({ label: 'Graph view: Open', icon: 'ti-gv-graph', onSelected: () => this.openGraph('global') });
 		this.ui.addCommandPaletteCommand({ label: 'Graph view: Open local graph', icon: 'ti-gv-graph', onSelected: () => this.openGraph('local') });
+		this.ui.addCommandPaletteCommand({ label: 'Graph view: Explore from this page', icon: 'ti-compass', onSelected: () => this.openGraph(null, v => v.startExplore(this.currentRecordGuid)) });
+		this.ui.addCommandPaletteCommand({ label: 'Graph view: Find path between pages', icon: 'ti-route', onSelected: () => this.openGraph(null, v => v.openPath()) });
 
 		this.trackActiveRecord(this.ui.getActivePanel());
 		this.events.on('panel.navigated', ev => this.onPanelChange(ev.panel));
@@ -1586,6 +2071,7 @@ class Plugin extends AppPlugin {
 		for (const v of Array.from(this.views)) if (v.panel === panel || v.root === panel.getElement()) this.dropView(v);
 		if (this.pendingMode) { this.settings.mode = this.pendingMode; this.pendingMode = null; gvSaveSettings(this.settings); }
 		const view = new GVView(this, panel);
+		if (this.pendingAction) { view.onReady = this.pendingAction; this.pendingAction = null; }
 		this.views.add(view);
 	}
 
@@ -1603,16 +2089,19 @@ class Plugin extends AppPlugin {
 		return false;
 	}
 
-	async openGraph(mode) {
+	/** Open (or switch to) the graph. `then(view)` runs once the graph has been built. */
+	async openGraph(mode, then) {
 		// Re-use an open graph panel if there is one.
 		for (const v of this.views) {
 			if (v.root && v.root.isConnected) {
 				if (mode && this.settings.mode !== mode) v.setSetting('mode', mode, 'filter');
 				try { this.ui.setActivePanel(v.panel); } catch (e) { /* ignore */ }
+				if (then) { if (v.ready) then(v); else v.onReady = then; }
 				return;
 			}
 		}
 		this.pendingMode = mode || null;
+		this.pendingAction = then || null;
 		const active = this.ui.getActivePanel();
 		let panel = null;
 		try { panel = await this.ui.createPanel(active ? { afterPanel: active } : undefined); } catch (e) { panel = null; }
