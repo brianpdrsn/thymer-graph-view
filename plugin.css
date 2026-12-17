@@ -281,7 +281,133 @@
 }
 .gv-tip b { font-weight: 600; overflow-wrap: anywhere; }
 .gv-tip span { color: var(--gv-muted); font-size: 12px; }
-.gv-message[hidden], .gv-tip[hidden] { display: none; }
+.gv-tip-fields {
+	display: grid;
+	grid-template-columns: auto 1fr;
+	gap: 2px 10px;
+	margin: 4px 0 0;
+	font-size: 12px;
+}
+.gv-tip-fields dt { color: var(--gv-muted); white-space: nowrap; }
+.gv-tip-fields dd {
+	margin: 0;
+	overflow-wrap: anywhere;
+	display: -webkit-box;
+	-webkit-line-clamp: 3;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+.gv-tip .gv-tip-date { margin-top: 2px; font-size: 11px; }
+.gv-message[hidden], .gv-tip[hidden], .gv-path[hidden], .gv-explore[hidden], .gv-suggest[hidden] { display: none; }
+
+.gv-zoom button.is-active { color: var(--gv-accent) !important; }
+.gv-muted { color: var(--gv-muted); }
+
+/* Path finder */
+.gv-path {
+	position: absolute;
+	top: calc(var(--gv-top-inset, 0px) + 50px);
+	left: 10px;
+	width: min(440px, calc(100% - 20px));
+	padding: 8px;
+	display: grid;
+	gap: 6px;
+	border: 1px solid var(--gv-border);
+	border-radius: 10px;
+	background: var(--gv-surface);
+	box-shadow: 0 8px 28px rgba(0, 0, 0, 0.25);
+	z-index: 2;
+	user-select: text;
+}
+.gv-path-fields { display: flex; align-items: center; gap: 4px; }
+.gv-path-field { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.gv-path-field > .ti { color: var(--gv-muted); }
+.gv-path-field input {
+	flex: 1;
+	min-width: 0;
+	padding: 5px 8px;
+	border: 1px solid var(--gv-border);
+	border-radius: 7px;
+	background: var(--gv-bg);
+	color: var(--gv-fg);
+	font: inherit;
+}
+.gv-path-field input::placeholder { color: var(--gv-muted); }
+.gv-suggest {
+	position: absolute;
+	top: calc(100% + 4px);
+	left: 20px;
+	right: 0;
+	display: grid;
+	padding: 4px;
+	border: 1px solid var(--gv-border);
+	border-radius: 8px;
+	background: var(--gv-surface);
+	box-shadow: 0 8px 22px rgba(0, 0, 0, 0.3);
+	z-index: 4;
+}
+.gv-suggest button {
+	display: flex;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 5px 8px;
+	border-radius: 6px;
+	text-align: left;
+}
+.gv-suggest button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gv-suggest button small { color: var(--gv-muted); flex: none; }
+.gv-suggest button.is-active, .gv-suggest button:hover { background: var(--gv-hover) !important; }
+.gv-path-result { font-size: 12px; line-height: 1.9; }
+.gv-path-result b { font-weight: 600; }
+.gv-path-arrow { color: var(--gv-accent); font-weight: 600; cursor: help; }
+.gv-chip {
+	padding: 1px 8px !important;
+	border: 1px solid var(--gv-border) !important;
+	border-radius: 999px;
+	background: var(--gv-bg) !important;
+	font-size: 12px !important;
+	max-width: 100%;
+}
+.gv-chip:hover { border-color: var(--gv-accent) !important; }
+
+/* Explore mode */
+.gv-explore {
+	position: absolute;
+	left: 50%;
+	bottom: 12px;
+	transform: translateX(-50%);
+	width: max-content;
+	max-width: calc(100% - 80px);
+	display: grid;
+	grid-template-columns: 1fr auto;
+	align-items: center;
+	gap: 4px 12px;
+	padding: 8px 10px 6px 12px;
+	border: 1px solid var(--gv-border);
+	border-radius: 10px;
+	background: var(--gv-surface);
+	box-shadow: 0 8px 28px rgba(0, 0, 0, 0.25);
+	z-index: 2;
+}
+.gv-explore-trail { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; min-width: 0; }
+.gv-explore-trail b { font-weight: 600; }
+.gv-explore-trail .ti { font-size: 12px; }
+.gv-crumb { padding: 0 2px; color: var(--gv-muted) !important; border-radius: 4px; }
+.gv-crumb:hover { color: var(--gv-fg) !important; text-decoration: underline; }
+.gv-explore-btns { display: inline-flex; gap: 4px; }
+.gv-explore-btns button {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 3px 8px;
+	border-radius: 6px;
+	color: var(--gv-muted) !important;
+	font-size: 12px !important;
+}
+.gv-explore-btns button:hover:not(:disabled) { background: var(--gv-hover) !important; color: var(--gv-fg) !important; }
+.gv-explore-btns button:disabled { opacity: 0.4; cursor: default; }
+.gv-explore-hint { grid-column: 1 / -1; color: var(--gv-muted); font-size: 11px; }
+.gv-root:focus { outline: none; }
 
 @media (prefers-reduced-motion: reduce) {
 	.gv-toggle i, .gv-toggle i::after, .gv-section-head .ti { transition: none; }

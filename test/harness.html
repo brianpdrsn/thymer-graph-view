@@ -45,7 +45,8 @@ window.GV_CENTER = P.get('center') || null;
 	view.view = { k, x: view.w/2-((x0+x1)/2)*k, y: view.h/2-((y0+y1)/2)*k };
 	if (P.get('zoom')) { const f = parseFloat(P.get('zoom')); view.zoomAt(view.w/2, view.h/2, f); }
 	if (P.get('hover')) {
-		const top = view.visible.slice().sort((a,b)=>b.node.degree-a.node.degree)[parseInt(P.get('hover'))||0];
+		const top = isNaN(parseInt(P.get('hover'))) ? view.visible.find(n => n.node.label === P.get('hover') && plugin.graph.collections.get(n.node.coll).name !== 'People')
+			: view.visible.slice().sort((a,b)=>b.node.degree-a.node.degree)[parseInt(P.get('hover'))||0];
 		view.hover = top;
 		const sx = top.x*view.view.k+view.view.x, sy = top.y*view.view.k+view.view.y;
 		view.updateTip(top, {x:sx, y:sy});
@@ -100,8 +101,81 @@ window.GV_CENTER = P.get('center') || null;
 		view.setSetting('localNeighbours', false, 'filter'); R.push('local depth2 no-neighbours ' + view.stats.textContent);
 		view.setSetting('localNeighbours', true, 'filter'); view.setSetting('localDepth', 1, 'filter');
 		view.setSetting('mode', 'global', 'filter');
+
+		// Hover card shows fields
+		const book = view.visible.find(n => plugin.graph.collections.get(n.node.coll).name === 'Books' && n.node.degree > 0);
+		view.updateTip(book);
+		R.push('card ' + (/Author/.test(view.tip.innerHTML) && /Reading status/.test(view.tip.innerHTML) && !/<dt>(title|Modified)/.test(view.tip.innerHTML) && /Edited/.test(view.tip.innerHTML) ? 'OK' : 'FAIL ' + view.tip.innerHTML));
+		view.setSetting('showDetails', false, 'draw'); view.updateTip(book);
+		R.push('card no-details ' + (!/Author/.test(view.tip.innerHTML) ? 'OK' : 'FAIL'));
+		view.setSetting('showDetails', true, 'draw'); view.updateTip(null);
+
+		// Path finder
+		const byName = name => GV_TEST_DATA.records.find(r => r.name === name).guid;
+		view.openPath();
+		const sug = view.suggestPages('feyn').map(n => n.label);
+		R.push('suggest ' + sug.slice(0, 3).join(' | '));
+		view.setPathEnd('from', byName('Ada Lovelace'));
+		view.setPathEnd('to', byName('Carl Sagan'));
+		R.push('no path ' + (!view.path && /No connection/.test(view.pathEl.textContent) ? 'OK' : 'FAIL'));
+		view.setPathEnd('from', byName('Zettelkasten'));
+		view.setPathEnd('to', byName('Daniel Kahneman'));
+		R.push('path ' + (view.path ? view.path.map(id => plugin.graph.nodes.get(id).label).join(' > ') : 'none') + ' | ' + view.pathEl.querySelector('.gv-path-result').textContent.replace(/\s+/g, ' ').trim());
+		const pathOk = view.path && view.path.every(id => view.visible.some(n => n.id === id));
+		R.push('path visible ' + (pathOk ? 'OK' : 'FAIL'));
+		view.setSetting('showJournal', false, 'filter');
+		R.push('path no-journal ' + (view.path ? view.path.map(id => plugin.graph.nodes.get(id).label).join(' > ') : 'none'));
+		view.setSetting('showJournal', true, 'filter');
+		view.setSetting('search', 'zzzz', 'filter');
+		R.push('path kept through search ' + (view.path && view.path.every(id => view.visible.some(n => n.id === id)) ? 'OK' : 'FAIL') + ' ' + view.stats.textContent);
+		view.setSetting('search', '', 'filter');
+		view.closePath();
+		R.push('path closed ' + (!view.path && view.pathEl.hidden ? 'OK' : 'FAIL'));
+		// clicking two nodes fills the path
+		view.openPath(); view.setPathEnd('from', null, true);
+		const n1 = view.visible.find(n => n.node.label === 'Sönke Ahrens'), n2 = view.visible.find(n => n.node.label === 'Daniel Kahneman');
+		const before = GV_MOCK.opened.length;
+		view.open(n1); view.open(n2);
+		R.push('path by click ' + (view.pathFrom === n1.id && view.pathTo === n2.id && GV_MOCK.opened.length === before ? 'OK' : 'FAIL') + ' len=' + (view.path ? view.path.length - 1 : 'none'));
+		view.closePath();
+
+		// Explore
+		const fey = view.visible.find(n => n.node.label === 'Richard Feynman' && plugin.graph.collections.get(n.node.coll).name === 'People');
+		view.startExplore(fey.id);
+		R.push('explore start ' + (view.explore && view.explore.id === fey.id && !view.exploreEl.hidden ? 'OK' : 'FAIL'));
+		const nb = Array.from(view.neighbours.get(fey.id))[0];
+		view.open(view.positions.get(nb));
+		R.push('explore click-move ' + (view.explore.id === nb && view.explore.trail.length === 1 && GV_MOCK.opened.length === before ? 'OK' : 'FAIL'));
+		const key = k => view.wrap.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+		key('Backspace');
+		R.push('explore back ' + (view.explore.id === fey.id && !view.explore.trail.length ? 'OK' : 'FAIL'));
+		const cur = view.positions.get(fey.id);
+		let movedDir = 0;
+		for (const k of ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown']) {
+			const was = view.explore.id; key(k);
+			if (view.explore.id !== was) { movedDir++; key('Backspace'); }
+		}
+		R.push('explore arrows moved=' + movedDir + ' ' + (movedDir > 0 ? 'OK' : 'FAIL'));
+		key('Enter');
+		R.push('explore open ' + (GV_MOCK.opened[GV_MOCK.opened.length - 1] === fey.id ? 'OK' : 'FAIL'));
+		key('Escape');
+		R.push('explore exit ' + (!view.explore && view.exploreEl.hidden ? 'OK' : 'FAIL'));
 		document.getElementById('err').textContent += R.join('\n') + '\n';
 		if (window.dump) dump('GVTEST\n' + R.join('\n') + '\nGVTEST END\n');
+	}
+	if (P.get('path')) {
+		const [a, b] = P.get('path').split(',').map(name => GV_TEST_DATA.records.find(r => r.name === name).guid);
+		view.openPath(); view.setPathEnd('from', a); view.setPathEnd('to', b);
+		view.anim && cancelAnimationFrame(view.anim); view.anim = 0;
+		view.fit(false, view.path.map(id => view.positions.get(id))); for (let i = 0; i < 30; i++) view.fit(false, view.path.map(id => view.positions.get(id)));
+	}
+	if (P.get('explore')) {
+		const id = GV_TEST_DATA.records.find(r => r.name === P.get('explore')).guid;
+		view.startExplore(id);
+		cancelAnimationFrame(view.anim); view.anim = 0;
+		const sn = view.positions.get(id); const k = 1.3;
+		view.view = { k, x: view.w / 2 - sn.x * k, y: (view.h - 60) / 2 - sn.y * k };
+		if (P.get('step')) { view.exploreTo(Array.from(view.neighbours.get(id))[0]); cancelAnimationFrame(view.anim); view.anim = 0; const s2 = view.positions.get(view.explore.id); view.view = { k, x: view.w / 2 - s2.x * k, y: (view.h - 60) / 2 - s2.y * k }; }
 	}
 	view.draw();
 	document.title = 'k=' + view.view.k.toFixed(2) + ' OK ' + view.visible.length + ' nodes ' + view.visibleLinks.length + ' links | ' + view.stats.textContent + ' | msg=' + (view.msg.hidden ? '' : view.msg.textContent);
